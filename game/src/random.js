@@ -1,56 +1,65 @@
-// Pale Reach — a small seeded random source (mulberry32) plus the name pools.
-// One seed makes one star system, so a screenshot scene or a shared seed always
-// deals the same worlds in the same order.
-
-export class Rng {
-  constructor(seed) {
-    this.state = seed >>> 0;
-  }
-
-  next() {
-    this.state = (this.state + 0x6d2b79f5) >>> 0;
-    let t = this.state;
-    t = Math.imul(t ^ (t >>> 15), t | 1);
-    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+// Small deterministic random helpers. The whole system is dealt from one
+// seed, so the same seed always builds the same eight worlds in the same
+// places — that is what makes the staged scenes repeatable.
+export function makeRng(seed) {
+  let a = seed >>> 0;
+  return function next() {
+    a |= 0;
+    a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
     return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  }
-
-  /** Float in [min, max). */
-  range(min, max) {
-    return min + this.next() * (max - min);
-  }
-
-  /** Integer in [min, max], both ends included. */
-  int(min, max) {
-    return min + Math.floor(this.next() * (max - min + 1));
-  }
-
-  pick(list) {
-    return list[Math.floor(this.next() * list.length)];
-  }
-
-  chance(probability) {
-    return this.next() < probability;
-  }
-
-  /** A shuffled copy of the list. */
-  shuffled(list) {
-    const copy = [...list];
-    for (let i = copy.length - 1; i > 0; i -= 1) {
-      const j = Math.floor(this.next() * (i + 1));
-      [copy[i], copy[j]] = [copy[j], copy[i]];
-    }
-    return copy;
-  }
+  };
 }
 
-// Planet names are dealt from these pools so no two worlds in a system share one.
-export const PLANET_NAMES = [
-  'Vesper', 'Ondine', 'Karras', 'Miren', 'Sova', 'Alder', 'Thren', 'Vael',
-  'Cinder', 'Lume', 'Osric', 'Thale', 'Nyra', 'Corvane', 'Selune', 'Arbor',
-];
+export function range(rng, min, max) {
+  return min + rng() * (max - min);
+}
 
-export const ROMAN = ['I', 'II', 'III', 'IV', 'V', 'VI', 'VII', 'VIII'];
+export function intIn(rng, min, max) {
+  return Math.floor(range(rng, min, max + 1));
+}
 
-// Star names for the chart's header.
-export const STAR_NAMES = ['Vesper', 'Aurel', 'Kestrel', 'Thale', 'Mirans', 'Ostra'];
+export function pick(rng, list) {
+  return list[Math.floor(rng() * list.length)];
+}
+
+export function shuffled(rng, list) {
+  const out = list.slice();
+  for (let i = out.length - 1; i > 0; i--) {
+    const j = Math.floor(rng() * (i + 1));
+    const tmp = out[i];
+    out[i] = out[j];
+    out[j] = tmp;
+  }
+  return out;
+}
+
+// Seeded generator bundled as one object, for callers that prefer methods
+// over a bare function. Works with or without `new`.
+export function Rng(seed) {
+  const next = makeRng(seed);
+  const api = {
+    next,
+    random: next,
+    range(min, max) {
+      return min + next() * (max - min);
+    },
+    int(min, max) {
+      return Math.floor(min + next() * (max - min + 1));
+    },
+    pick(list) {
+      return list[Math.floor(next() * list.length)];
+    },
+    choice(list) {
+      return list[Math.floor(next() * list.length)];
+    },
+    shuffle(list) {
+      return shuffled(next, list);
+    },
+    bool(p) {
+      return next() < (p === undefined ? 0.5 : p);
+    },
+  };
+  return api;
+}

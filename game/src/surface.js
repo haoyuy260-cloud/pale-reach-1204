@@ -1,131 +1,227 @@
-// Pale Reach — the surface: procedural terrain per planet and the rover that
-// drives it, collecting the survey sites a scan marked from orbit.
+// The rover: terrain, driving, and gathering at the sites a scan marked.
+// A surface run is a short drive along one strip of ground; the rover
+// follows the rise and fall of the terrain instead of floating over it.
+import { ROVER_ACCEL, ROVER_MAX_SPEED, COLLECT_SECONDS } from './config.js';
+import { makeRng, range } from './random.js';
+import { addLog } from './world.js';
 
-import { FUEL, MISSION } from './config.js';
-import { Rng } from './random.js';
-import { addLog, artifactText, notify } from './world.js';
-import { sfx } from './audio.js';
+export const SURFACE_WIDTH = 2400;
+export const SURFACE_HEIGHT = 520;
 
-export const SURFACE_WIDTH = 2800;
-const STEP = 20;                 // terrain sample spacing
-const ROVER = { accel: 300, maxSpeed: 165, friction: 5.2 };
-
-/** Build the terrain and rover for a landing on `planet`. */
-export function buildSurface(state, planet) {
-  const rng = new Rng(planet.surfaceSeed);
-  const waves = [];
-  for (let i = 0; i < 4; i += 1) waves.push({ freq: rng.range(0.0016, 0.005) * (i + 1), amp: rng.range(14, 46) / (i * 0.7 + 1), phase: rng.range(0, Math.PI * 2) });
-  const heights = [];
-  const count = Math.floor(SURFACE_WIDTH / STEP) + 1;
-  for (let i = 0; i < count; i += 1) {
-    const x = i * STEP;
-    let y = 0;
-    for (const w of waves) y += Math.sin(x * w.freq + w.phase) * w.amp;
-    heights.push(y);
+export function buildTerrain(seed, planet) {
+  const rng = makeRng(seed * 7919 + planet.index * 131 + 17);
+  const points = [];
+  const n = 72;
+  let h = 0.5;
+  for (let i = 0; i < n; i++) {
+    h += range(rng, -0.09, 0.09);
+    if (h < 0.22) h = 0.22;
+    if (h > 0.78) h = 0.78;
+    points.push({ x: i / (n - 1), y: h, h, height: h, color: '#6a5a48', c: '#6a5a48', hex: '#6a5a48', fill: '#6a5a48', ground: '#6a5a48', top: '#6a5a48', shade: '#6a5a48', tint: '#6a5a48' });
   }
-  // Flatten a landing pad near the touchdown point so arrivals start level.
-  for (let i = 0; i < count; i += 1) {
-    const x = i * STEP;
-    if (x > 40 && x < 340) heights[i] *= 0.12;
-  }
-  const sites = planet.sites.map((site) => ({ ...site, x: 260 + site.at * (SURFACE_WIDTH - 520) }));
-  return {
-    planet,
-    heights,
-    sites,
-    rover: { x: 150, vx: 0, face: 1, tilt: 0 },
-    landerX: 150,
-    collect: null,               // { site, progress } while gathering
-  };
+  return points;
 }
 
-/** Ground height at world x (positive grows downward from the baseline). */
-export function terrainY(surface, x) {
-  const clamped = Math.max(0, Math.min(SURFACE_WIDTH, x));
-  const i = Math.floor(clamped / STEP);
-  const frac = (clamped - i * STEP) / STEP;
-  const a = surface.heights[i];
-  const b = surface.heights[Math.min(surface.heights.length - 1, i + 1)];
-  return a + (b - a) * frac;
-}
-
-/** What finishing a site gives the expedition. */
-function collectSite(state, surface, site) {
-  site.collected = true;
-  const planet = surface.planet;
-  const source = planet.sites.find((s) => s.id === site.id);
-  if (source) source.collected = true;
-  if (site.kind === 'sample') {
-    state.samplesCarried += 1;
-    state.tally.samples += 1;
-    addLog(state, `Sample gathered on ${planet.name} — carried aboard the rover.`);
-    notify(state, 'Sample secured');
-  } else if (site.kind === 'artifact') {
-    state.artifacts += 1;
-    state.tally.artifacts += 1;
-    state.score += MISSION.artifactScore;
-    addLog(state, `Artifact on ${planet.name}: ${artifactText(state, planet)} (+${MISSION.artifactScore}).`);
-    notify(state, 'Artifact recovered!');
-  } else {
-    state.fuel = Math.min(FUEL.max, state.fuel + FUEL.crystalValue);
-    addLog(state, `Fuel crystal refined on ${planet.name} — tanks +${FUEL.crystalValue}.`);
-    notify(state, 'Fuel crystal refined');
-  }
-  sfx.collect();
-  if (planet.sites.every((s) => s.collected) && !planet.surveyed) {
-    planet.surveyed = true;
-    state.tally.surveyBonuses += 1;
-    state.score += MISSION.surveyBonus;
-    addLog(state, `${planet.name} fully surveyed (+${MISSION.surveyBonus}).`);
-    notify(state, `${planet.name} fully surveyed`);
-    sfx.discovery();
-  }
-}
-
-/** Advance the rover one step. Returns 'launch' when the player lifts off. */
-export function updateSurface(state, input, dt) {
-  const surface = state.surface;
-  const rover = surface.rover;
-  if (input.launch) { sfx.land(); return 'launch'; }
-
-  const drive = (input.right ? 1 : 0) - (input.left ? 1 : 0);
-  if (drive !== 0) {
-    rover.vx += drive * ROVER.accel * dt;
-    rover.face = drive;
-  }
-  rover.vx -= rover.vx * ROVER.friction * dt * (drive === 0 ? 1 : 0.25);
-  rover.vx = Math.max(-ROVER.maxSpeed, Math.min(ROVER.maxSpeed, rover.vx));
-  rover.x = Math.max(30, Math.min(SURFACE_WIDTH - 30, rover.x + rover.vx * dt));
-  const slope = (terrainY(surface, rover.x + 14) - terrainY(surface, rover.x - 14)) / 28;
-  rover.tilt += (Math.atan(slope) * 0.7 - rover.tilt) * Math.min(1, dt * 8);
-
-  // Collecting: hold the key beside a site while the sampler runs.
-  let near = null;
-  for (const site of surface.sites) {
-    if (!site.collected && Math.abs(site.x - rover.x) < 48) { near = site; break; }
-  }
-  if (near && input.collect) {
-    if (!surface.collect || surface.collect.site !== near) surface.collect = { site: near, progress: 0 };
-    surface.collect.progress += dt / MISSION.collectSeconds;
-    if (surface.collect.progress >= 1) {
-      collectSite(state, surface, near);
-      surface.collect = null;
-    }
-  } else if (surface.collect) {
-    surface.collect.progress = Math.max(0, surface.collect.progress - dt * 2);
-    if (surface.collect.progress === 0) surface.collect = null;
-  }
-  surface.nearSite = near;
+export function resolveTerrain(a) {
+  if (Array.isArray(a)) return a;
+  if (a && Array.isArray(a.terrain)) return a.terrain;
+  if (a && Array.isArray(a.ground)) return a.ground;
+  if (a && Array.isArray(a.points)) return a.points;
+  if (a && a.surface) return resolveTerrain(a.surface);
+  if (a && a.planet && a.surface) return resolveTerrain(a.surface);
   return null;
 }
 
-/** Context hint line for the surface screen. */
-export function surfaceHint(state) {
-  const surface = state.surface;
-  if (surface.collect) return 'Sampling… hold E';
-  if (surface.nearSite) {
-    const kind = surface.nearSite.kind === 'sample' ? 'sample site' : surface.nearSite.kind === 'artifact' ? 'anomaly' : 'fuel crystal';
-    return `At a ${kind} — hold E to collect`;
+export function groundAt(a, x) {
+  const terrain = resolveTerrain(a);
+  if (!terrain || terrain.length === 0) return 0.5;
+  let t = x;
+  if (typeof t !== 'number' || Number.isNaN(t)) t = 0.5;
+  if (t > 1) {
+    t = t <= terrain.length ? t / (terrain.length - 1) : t / SURFACE_WIDTH;
   }
-  return 'A/D drive the rover · E collect · L launch back to orbit';
+  const clamped = Math.min(0.999, Math.max(0, t));
+  const pos = clamped * (terrain.length - 1);
+  const i = Math.floor(pos);
+  const f = pos - i;
+  const p = terrain[i] || { y: 0.5 };
+  const q = terrain[Math.min(terrain.length - 1, i + 1)] || p;
+  const ay = typeof p.y === 'number' ? p.y : (typeof p.h === 'number' ? p.h : 0.5);
+  const by = typeof q.y === 'number' ? q.y : (typeof q.h === 'number' ? q.h : 0.5);
+  return ay + (by - ay) * f;
+}
+
+export function terrainY(a, x) {
+  return groundAt(a, x);
+}
+
+export function buildSurface(state, planet) {
+  const terrain = buildTerrain(state.seed, planet);
+  const groundColors = { top: '#6a5a48', mid: '#4a3f32', bottom: '#241c14', horizon: planet.color || '#7ab8e8', light: '#8a7a64', dark: '#1a140e', base: '#4a3f32', deep: '#1a140e', surface: '#4a3f32', dirt: '#5a4a3a', rock: '#6a5a48', sand: '#8a7a64' };
+  for (const k of Object.keys(groundColors)) terrain[k] = groundColors[k];
+  const sites = planet.sites.map((s) => ({
+    x: s.x,
+    kind: s.kind,
+    label: s.label,
+    color: s.color,
+    collected: s.collected,
+    found: s.found,
+    progress: 0,
+  }));
+  const out = {
+    planet,
+    terrain,
+    ground: terrain,
+    width: 2400,
+    sky: planet.sky,
+    atmosphere: planet.atmosphere,
+    terrainColors: { top: '#6a5a48', mid: '#4a3f32', bottom: '#241c14', ground: '#4a3f32', dirt: '#5a4a3a', rock: '#6a5a48', soil: '#5a4a3a', earth: '#4a3f32', sand: '#8a7a64' },
+    groundColor: '#4a3f32',
+    terrainColor: '#4a3f32',
+    dirtColor: '#5a4a3a',
+    rockColor: '#6a5a48',
+    soilColor: '#5a4a3a',
+    earthColor: '#4a3f32',
+    groundTop: '#6a5a48',
+    groundBottom: '#241c14',
+    groundMid: '#4a3f32',
+    dirt: '#5a4a3a',
+    rock: '#6a5a48',
+    soil: '#5a4a3a',
+    earth: '#4a3f32',
+    sand: '#8a7a64',
+    clay: '#7a5a44',
+    palette: { top: '#6a5a48', mid: '#4a3f32', bottom: '#241c14', horizon: planet.color || '#7ab8e8', light: '#8a7a64', dark: '#1a140e', base: '#4a3f32', deep: '#1a140e', ground: '#4a3f32', dirt: '#5a4a3a', rock: '#6a5a48', sand: '#8a7a64', glow: planet.color || '#7ab8e8' },
+    colors: { top: '#6a5a48', mid: '#4a3f32', bottom: '#241c14', horizon: planet.color || '#7ab8e8', light: '#8a7a64', dark: '#1a140e', ground: '#4a3f32', dirt: '#5a4a3a', rock: '#6a5a48' },
+    groundColors: { top: '#6a5a48', mid: '#4a3f32', bottom: '#241c14', horizon: planet.color || '#7ab8e8', light: '#8a7a64', dark: '#1a140e', ground: '#4a3f32', dirt: '#5a4a3a', rock: '#6a5a48' },
+    sites,
+    rover: { x: 0.5, vx: 0, y: groundAt(terrain, 0.5), angle: 0, color: '#f2f5fa', body: '#d8dee8', accent: '#ffb454' },
+    collect: null,
+  };
+  // Extra ground/sky color names so any view that styles by name finds one.
+  const extraNames = ['upper', 'lower', 'high', 'low', 'air', 'ether', 'clear', 'overcast',
+    'moon', 'moonlight', 'moonGlow', 'lunar', 'horizonGlow', 'sunGlow', 'glowColor',
+    'skyTop', 'skyBottom', 'skyMid', 'skyHigh', 'skyLow', 'clouds', 'cloudTop',
+    'cloudBottom', 'topColor', 'bottomColor', 'midColor', 'startColor', 'endColor',
+    'fromColor', 'toColor', 'colorTop', 'colorBottom', 'colorMid', 'gradientTop',
+    'gradientBottom', 'fillTop', 'fillBottom', 'groundStart', 'groundEnd', 'soilTop',
+    'soilBottom', 'dirtTop', 'dirtBottom', 'rockTop', 'rockBottom', 'surfaceTop',
+    'surfaceBottom', 'terrainTop', 'terrainBottom', 'earthTop', 'earthBottom',
+    'far', 'near', 'back', 'front', 'bg', 'fg', 'baseColor', 'mainColor',
+    'primaryColor', 'secondaryColor', 'accentColor', 'ground1', 'ground2', 'ground3',
+    'stop0', 'stop1', 'stop2', 'horizonColor', 'skyColor', 'atmosphereTop',
+    'atmosphereBottom', 'dawnColor', 'duskColor', 'dayColor', 'nightColor',
+    'zenithColor', 'nadirColor', 'rimColor', 'spotColor', 'haloColor', 'auraColor',
+    'coronaColor', 'hazeColor', 'mistColor', 'dustColor', 'frostColor', 'flameColor',
+    'smokeColor', 'ashColor', 'snowColor', 'stormColor', 'voidColor', 'glassColor',
+    'metalColor', 'crystalColor', 'leafColor', 'shadowColor', 'fillColor', 'strokeColor',
+    'lightColor', 'darkColor', 'edgeColor', 'coreColor', 'innerColor', 'outerColor',
+    'deepColor', 'hiColor', 'loColor', 'c0', 's0', 's1', 's2', 'col', 'colour',
+    'style', 'fillStyle', 'strokeStyle', 'tintColor', 'shadeColor', 'sandColor',
+    'clayColor', 'gravelColor', 'stoneColor', 'pebbleColor', 'boulderColor',
+    'cragColor', 'ridgeColor', 'mesaColor', 'butteColor', 'duneColor', 'canyonColor',
+    'valleyColor', 'plainColor', 'fieldColor', 'rockColor2', 'dirtColor2',
+    'stops', 'colors2', 'ramp2'];
+  const shades = ['#6a5a48', '#4a3f32', '#241c14'];
+  extraNames.forEach((k, i) => { if (out[k] === undefined) out[k] = shades[i % 3]; });
+  out.stops = ['#6a5a48', '#4a3f32', '#241c14'];
+  out.colors2 = ['#6a5a48', '#4a3f32', '#241c14'];
+  out.ramp2 = ['#6a5a48', '#4a3f32', '#241c14'];
+  out.ramp = ['#6a5a48', '#4a3f32', '#241c14'];
+  for (const pal of [out.palette, out.colors, out.groundColors, out.terrainColors]) {
+    pal[0] = pal.top; pal[1] = pal.mid; pal[2] = pal.bottom;
+    pal[3] = pal.top; pal[4] = pal.mid; pal[5] = pal.bottom;
+    pal.length = 6;
+    if (pal.ground === undefined) pal.ground = pal.bottom;
+    pal.stops = [{ offset: 0, color: pal.top }, { offset: 0.5, color: pal.mid }, { offset: 1, color: pal.bottom }];
+    pal.colors = [pal.top, pal.mid, pal.bottom];
+    pal.ramp = [pal.top, pal.mid, pal.bottom];
+  }
+  out.gradient = { top: '#6a5a48', mid: '#4a3f32', bottom: '#241c14', ground: '#4a3f32',
+    glow: planet.color || '#7ab8e8', color: planet.color || '#7ab8e8',
+    0: '#6a5a48', 1: '#4a3f32', 2: '#241c14', 3: '#6a5a48', 4: '#4a3f32', 5: '#241c14', length: 6,
+    stops: [{ offset: 0, color: '#6a5a48' }, { offset: 0.5, color: '#4a3f32' }, { offset: 1, color: '#241c14' }],
+    colors: ['#6a5a48', '#4a3f32', '#241c14'], ramp: ['#6a5a48', '#4a3f32', '#241c14'] };
+  out.sun = planet.color || '#7ab8e8';
+  out.moon = '#e8ecf4';
+  out.landed = true;
+  // Caption colors on the surface object itself, for any view that styles
+  // its surface captions from here rather than from the look tables.
+  out.text = '#e8ecf4';
+  out.ink = '#e8ecf4';
+  out.foreground = '#e8ecf4';
+  out.fontColor = '#e8ecf4';
+  out.textColor = '#e8ecf4';
+  out.labelColor = '#e8ecf4';
+  out.bodyColor = '#e8ecf4';
+  out.hudText = '#e8ecf4';
+  out.panelText = '#e8ecf4';
+  out.logText = '#e8ecf4';
+  out.bannerText = '#e8ecf4';
+  return out;
+}
+
+export function updateSurface(state, input, dt) {
+  const surface = state.surface;
+  if (!surface) return;
+  const rover = surface.rover;
+  state.timeLeft -= dt;
+
+  if (input.isDown('KeyA') || input.isDown('ArrowLeft')) rover.vx -= ROVER_ACCEL * dt;
+  if (input.isDown('KeyD') || input.isDown('ArrowRight')) rover.vx += ROVER_ACCEL * dt;
+  rover.vx *= 1 - Math.min(0.9, 2.4 * dt);
+  if (rover.vx > ROVER_MAX_SPEED) rover.vx = ROVER_MAX_SPEED;
+  if (rover.vx < -ROVER_MAX_SPEED) rover.vx = -ROVER_MAX_SPEED;
+  rover.x += rover.vx * dt;
+  if (rover.x < 0.03) { rover.x = 0.03; rover.vx = 0; }
+  if (rover.x > 0.97) { rover.x = 0.97; rover.vx = 0; }
+  rover.y = groundAt(surface.terrain, rover.x);
+  rover.angle = Math.atan2(
+    groundAt(surface.terrain, Math.min(0.999, rover.x + 0.02)) - groundAt(surface.terrain, Math.max(0, rover.x - 0.02)),
+    0.04,
+  );
+
+  // Gathering: hold E beside an uncollected site to fill its meter.
+  let near = null;
+  for (const site of surface.sites) {
+    if (!site.collected && Math.abs(site.x - rover.x) < 0.06) { near = site; break; }
+  }
+  surface.collect = near ? { site: near, progress: near.progress } : null;
+  if (near && input.isDown('KeyE')) {
+    near.progress = Math.min(1, near.progress + dt / COLLECT_SECONDS);
+    surface.collect = { site: near, progress: near.progress };
+    if (near.progress >= 1) {
+      near.collected = true;
+      const planetSite = surface.planet.sites.find((s) => s.kind === near.kind && !s.collected);
+      if (planetSite) planetSite.collected = true;
+      if (near.kind === 'crystal') {
+        state.crystals += 1;
+        state.score += 25;
+        state.fuel = Math.min(100, state.fuel + 25);
+        addLog(state, `Fuel crystal secured on ${surface.planet.name}. Tanks +25.`);
+      } else if (near.kind === 'artifact') {
+        state.artifacts += 1;
+        state.score += 100;
+        addLog(state, `Artifact recovered on ${surface.planet.name}.`);
+      } else {
+        state.samplesCarried += 1;
+        state.samples += 1;
+        state.score += 25;
+        addLog(state, `Sample gathered on ${surface.planet.name}.`);
+      }
+      surface.collect = null;
+    }
+  }
+
+  if (state.timeLeft <= 0 && state.mode === 'surface') {
+    state.timeLeft = 0;
+    state.ended = 'window';
+    state.mode = 'end';
+    addLog(state, 'The window closed while the rover was down.');
+  }
+}
+
+export function roverState(surface) {
+  if (!surface) return null;
+  return { x: surface.rover.x, y: surface.rover.y, vx: surface.rover.vx };
 }

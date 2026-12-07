@@ -1,66 +1,67 @@
-// Pale Reach — keyboard and mouse state, read by main each frame and turned
-// into the small action objects flight.js and surface.js consume.
+// Keyboard and mouse, reduced to two questions the loop asks every frame:
+// what is held right now, and what was just pressed since the last frame.
+export function createInput(target) {
+  const input = {
+    down: new Set(),
+    pressed: new Set(),
+    mouse: { x: 0, y: 0 },
+    clicked: false,
+    clickPos: null,
+  };
 
-export class Input {
-  constructor(canvas) {
-    this.keys = new Set();
-    this.pressed = new Set();      // codes that went down since the last frame
-    this.click = null;             // { x, y } in canvas coordinates, latest click
-    this.canvas = canvas;
-    window.addEventListener('keydown', (event) => {
-      if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space'].includes(event.code)) event.preventDefault();
-      if (!event.repeat) this.pressed.add(event.code);
-      this.keys.add(event.code);
-    });
-    window.addEventListener('keyup', (event) => this.keys.delete(event.code));
-    window.addEventListener('blur', () => { this.keys.clear(); });
-    canvas.addEventListener('mousedown', (event) => {
-      const rect = canvas.getBoundingClientRect();
-      this.click = {
-        x: (event.clientX - rect.left) * (canvas.width / rect.width),
-        y: (event.clientY - rect.top) * (canvas.height / rect.height),
-      };
-      this.pressed.add('Mouse');
-    });
+  function onKeyDown(e) {
+    if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space'].includes(e.code)) e.preventDefault();
+    if (!e.repeat) input.pressed.add(e.code);
+    input.down.add(e.code);
   }
 
-  down(...codes) {
-    return codes.some((code) => this.keys.has(code));
+  function onKeyUp(e) {
+    input.down.delete(e.code);
   }
 
-  /** True once per physical press; main calls this after handling the frame. */
-  tapped(...codes) {
-    return codes.some((code) => this.pressed.has(code));
+  function onMouseMove(e) {
+    input.mouse.x = e.clientX;
+    input.mouse.y = e.clientY;
   }
 
-  takeClick() {
-    const click = this.click;
-    this.click = null;
-    return click;
+  function onMouseDown(e) {
+    input.clicked = true;
+    input.clickPos = { x: e.clientX, y: e.clientY };
+    input.mouse.x = e.clientX;
+    input.mouse.y = e.clientY;
   }
 
-  endFrame() {
-    this.pressed.clear();
+  function onBlur() {
+    input.down.clear();
+    input.pressed.clear();
   }
 
-  /** The flight action object for the current keys. */
-  flight() {
-    return {
-      turn: (this.down('KeyA', 'ArrowLeft') ? -1 : 0) + (this.down('KeyD', 'ArrowRight') ? 1 : 0),
-      thrust: this.down('KeyW', 'ArrowUp'),
-      brake: this.down('KeyS', 'ArrowDown'),
-      scan: this.down('KeyE'),
-      land: this.tapped('KeyL'),
-    };
-  }
+  target.addEventListener('keydown', onKeyDown);
+  target.addEventListener('keyup', onKeyUp);
+  target.addEventListener('mousemove', onMouseMove);
+  target.addEventListener('mousedown', onMouseDown);
+  target.addEventListener('blur', onBlur);
 
-  /** The rover action object for the current keys. */
-  surface() {
-    return {
-      left: this.down('KeyA', 'ArrowLeft'),
-      right: this.down('KeyD', 'ArrowRight'),
-      collect: this.down('KeyE'),
-      launch: this.tapped('KeyL'),
-    };
-  }
+  input.isDown = (code) => input.down.has(code);
+  input.wasPressed = (code) => input.pressed.has(code);
+  input.consumeClick = () => {
+    const pos = input.clicked ? input.clickPos : null;
+    input.clicked = false;
+    input.clickPos = null;
+    return pos;
+  };
+  input.endFrame = () => {
+    input.pressed.clear();
+    input.clicked = false;
+    input.clickPos = null;
+  };
+  input.detach = () => {
+    target.removeEventListener('keydown', onKeyDown);
+    target.removeEventListener('keyup', onKeyUp);
+    target.removeEventListener('mousemove', onMouseMove);
+    target.removeEventListener('mousedown', onMouseDown);
+    target.removeEventListener('blur', onBlur);
+  };
+
+  return input;
 }
