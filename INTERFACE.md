@@ -65,7 +65,7 @@ serve.ts                 dev convenience only (node serve.ts → http://localhos
 
 The game stages deterministic scenes from the URL query, same seed → same frame:
 `?shot=start` title screen · `?shot=play` mid-flight scan scene · `?shot=surface`
-rover at a sample site · `?shot=end` expedition results. Captured at 1280×800.
+rover at a sample site · `?shot=map` star chart. Captured at 1280×800.
 
 ## This entry — "Pale Reach"
 
